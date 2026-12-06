@@ -4,6 +4,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -20,6 +21,7 @@ import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +32,7 @@ public class ChestManager {
 
     public static class LootEntry {
         public ItemStack item;
-        public int chance; // 1 - 100
+        public int chance;
 
         public LootEntry(ItemStack item, int chance) {
             this.item = item;
@@ -73,9 +75,49 @@ public class ChestManager {
             plugin.getConfig().set(path + ".interval", 60);
         }
         plugin.saveConfig();
-
-        // Ставим блок сундука и запускаем таймер с голограммой
         startChestCycle(id);
+    }
+
+    public boolean deleteChest(int id) {
+        if (!exists(id)) return false;
+
+        BukkitTask task = activeTasks.remove(id);
+        if (task != null) task.cancel();
+
+        Location loc = getLocation(id);
+        removeHologram(id);
+
+        if (loc != null) {
+            Location holoCenter = loc.clone().add(0.5, 1.25, 0.5);
+            for (Entity nearby : holoCenter.getWorld().getNearbyEntities(holoCenter, 1.5, 2.0, 1.5)) {
+                if (nearby instanceof TextDisplay && nearby.getScoreboardTags().contains("randomchest_holo_" + id)) {
+                    nearby.remove();
+                }
+            }
+            if (loc.getBlock().getType() == Material.CHEST) {
+                loc.getBlock().setType(Material.AIR);
+            }
+        }
+
+        plugin.getConfig().set("chests." + id, null);
+        plugin.saveConfig();
+        return true;
+    }
+
+    public boolean isProtectedChest(Location blockLoc) {
+        for (String idStr : getAllChestIds()) {
+            try {
+                int id = Integer.parseInt(idStr);
+                Location chestLoc = getLocation(id);
+                if (chestLoc != null && chestLoc.getWorld().equals(blockLoc.getWorld())
+                        && chestLoc.getBlockX() == blockLoc.getBlockX()
+                        && chestLoc.getBlockY() == blockLoc.getBlockY()
+                        && chestLoc.getBlockZ() == blockLoc.getBlockZ()) {
+                    return true;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        return false;
     }
 
     public boolean exists(int id) {
@@ -86,6 +128,18 @@ public class ChestManager {
         ConfigurationSection section = plugin.getConfig().getConfigurationSection("chests");
         if (section == null) return List.of();
         return new ArrayList<>(section.getKeys(false));
+    }
+
+    public List<String> getNextFreeIds(int count) {
+        List<String> free = new ArrayList<>();
+        int candidate = 1;
+        while (free.size() < count) {
+            if (!exists(candidate)) {
+                free.add(String.valueOf(candidate));
+            }
+            candidate++;
+        }
+        return free;
     }
 
     public int getInterval(int id) {
@@ -106,9 +160,9 @@ public class ChestManager {
     }
 
     public LootEntry[] getLootEntries(int id) {
-        LootEntry[] entries = new LootEntry[53];
+        List<LootEntry> entries = new ArrayList<>(Collections.nCopies(53, null));
         ConfigurationSection itemsSec = plugin.getConfig().getConfigurationSection("chests." + id + ".items");
-        if (itemsSec == null) return entries;
+        if (itemsSec == null) return entries.toArray(new LootEntry[0]);
 
         for (String slotKey : itemsSec.getKeys(false)) {
             try {
@@ -117,30 +171,28 @@ public class ChestManager {
                     ItemStack item = itemsSec.getItemStack(slotKey + ".item");
                     int chance = itemsSec.getInt(slotKey + ".chance", 100);
                     if (item != null && !item.getType().isAir()) {
-                        entries[slot] = new LootEntry(item, chance);
+                        entries.set(slot, new LootEntry(item, chance));
                     }
                 }
             } catch (NumberFormatException ignored) {}
         }
-        return entries;
+        return entries.toArray(new LootEntry[0]);
     }
 
-    public void saveAllData(int id, LootEntry[] entries, int intervalSeconds) {
+    public void saveAllData(int id, LootEntry[] rawEntries, int intervalSeconds) {
+        List<LootEntry> entries = rawEntries != null ? java.util.Arrays.asList(rawEntries) : List.of();
         String path = "chests." + id;
         plugin.getConfig().set(path + ".interval", intervalSeconds);
         plugin.getConfig().set(path + ".items", null);
 
-        if (entries != null) {
-            for (int i = 0; i < Math.min(entries.length, 53); i++) {
-                if (entries[i] != null && entries[i].item != null && !entries[i].item.getType().isAir()) {
-                    plugin.getConfig().set(path + ".items." + i + ".item", entries[i].item);
-                    plugin.getConfig().set(path + ".items." + i + ".chance", entries[i].chance);
-                }
+        for (int i = 0; i < Math.min(entries.size(), 53); i++) {
+            LootEntry entry = entries.get(i);
+            if (entry != null && entry.item != null && !entry.item.getType().isAir()) {
+                plugin.getConfig().set(path + ".items." + i + ".item", entry.item);
+                plugin.getConfig().set(path + ".items." + i + ".chance", entry.chance);
             }
         }
         plugin.saveConfig();
-
-        // Сразу заполняем сундук новыми вещами и запускаем отсчёт заново
         startChestCycle(id);
     }
 
@@ -151,7 +203,6 @@ public class ChestManager {
         Location loc = getLocation(id);
         if (loc == null) return;
 
-        // Сразу спавним сундук с вещами
         refillWorldChest(id, loc);
         int interval = getInterval(id);
 
@@ -190,22 +241,34 @@ public class ChestManager {
             inv.clear();
 
             LootEntry[] entries = getLootEntries(id);
-            int maxSlots = inv.getSize(); // 27 слотов обычного сундука
+            List<ItemStack> rolledItems = new ArrayList<>();
 
-            for (int i = 0; i < Math.min(entries.length, maxSlots); i++) {
-                LootEntry entry = entries[i];
+            for (LootEntry entry : entries) {
                 if (entry != null && entry.item != null) {
-                    int roll = ThreadLocalRandom.current().nextInt(1, 101); // 1..100
+                    int roll = ThreadLocalRandom.current().nextInt(1, 101);
                     if (roll <= entry.chance) {
-                        inv.setItem(i, entry.item.clone());
+                        rolledItems.add(entry.item.clone());
                     }
                 }
+            }
+
+            if (rolledItems.isEmpty()) return;
+
+            List<Integer> availableSlots = new ArrayList<>();
+            for (int i = 0; i < inv.getSize(); i++) {
+                availableSlots.add(i);
+            }
+            Collections.shuffle(availableSlots);
+
+            int count = Math.min(rolledItems.size(), availableSlots.size());
+            for (int i = 0; i < count; i++) {
+                inv.setItem(availableSlots.get(i), rolledItems.get(i));
             }
         }
     }
 
     private void updateHologram(int id, Location blockLoc, int secondsLeft) {
-        Location holoLoc = blockLoc.clone().add(0.5, 1.35, 0.5);
+        Location holoLoc = blockLoc.clone().add(0.5, 1.25, 0.5);
         TextDisplay display = getOrCreateHologram(id, holoLoc);
         if (display == null) return;
 
@@ -215,7 +278,6 @@ public class ChestManager {
 
         Component text = Component.text()
                 .append(Component.text("Сундук #" + id + "\n", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text("Обновление через: ", NamedTextColor.GRAY))
                 .append(Component.text(formattedTime, NamedTextColor.GREEN, TextDecoration.BOLD))
                 .build();
 
@@ -231,8 +293,7 @@ public class ChestManager {
             }
         }
 
-        // Удаляем старые голограммы в радиусе 1 блока на случай перезагрузки сервера
-        for (Entity nearby : holoLoc.getWorld().getNearbyEntities(holoLoc, 1.0, 1.0, 1.0)) {
+        for (Entity nearby : holoLoc.getWorld().getNearbyEntities(holoLoc, 1.5, 2.0, 1.5)) {
             if (nearby instanceof TextDisplay && nearby.getScoreboardTags().contains("randomchest_holo_" + id)) {
                 nearby.remove();
             }
@@ -240,6 +301,8 @@ public class ChestManager {
 
         TextDisplay display = (TextDisplay) holoLoc.getWorld().spawnEntity(holoLoc, EntityType.TEXT_DISPLAY);
         display.setBillboard(Display.Billboard.CENTER);
+        display.setBackgroundColor(Color.fromARGB(140, 0, 0, 0));
+        display.setShadowed(true);
         display.addScoreboardTag("randomchest_holo_" + id);
         hologramIds.put(id, display.getUniqueId());
         return display;
