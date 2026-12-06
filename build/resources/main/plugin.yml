@@ -1,0 +1,13 @@
+name: RandomChest
+version: '1.0.1'
+main: ru.example.randomchest.RandomChest
+api-version: '1.21'
+commands:
+  chestspawn:
+    description: Создать точку спавна случайного сундука
+    usage: /chestspawn <x> <y> <z> <ID>
+    permission: randomchest.admin
+  chest:
+    description: Редактировать настройки сундука по ID
+    usage: /chest edit <ID>
+    permission: randomchest.admin

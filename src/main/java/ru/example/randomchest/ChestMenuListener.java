@@ -1,0 +1,314 @@
+package ru.example.randomchest;
+
+import io.papermc.paper.event.player.AsyncChatEvent;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.jetbrains.annotations.NotNull;
+import ru.example.randomchest.ChestManager.LootEntry;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+public class ChestMenuListener implements Listener {
+
+    private final RandomChest plugin;
+    private final ChestManager chestManager;
+    private final NamespacedKey chanceKey;
+
+    private static class EditSession {
+        final int chestId;
+        LootEntry[] tempEntries;
+        int tempIntervalSeconds;
+
+        EditSession(int chestId, LootEntry[] entries, int interval) {
+            this.chestId = chestId;
+            this.tempEntries = entries;
+            this.tempIntervalSeconds = interval;
+        }
+    }
+
+    private record ChanceInputState(int chestId, int slot) {}
+
+    private final Map<UUID, EditSession> sessions = new HashMap<>();
+    private final Map<UUID, Integer> waitingChatTime = new HashMap<>();
+    private final Map<UUID, ChanceInputState> waitingChatChance = new HashMap<>();
+
+    private record MainMenuHolder(int chestId) implements InventoryHolder {
+        @Override public @NotNull Inventory getInventory() { return null; }
+    }
+
+    private record ItemsMenuHolder(int chestId) implements InventoryHolder {
+        @Override public @NotNull Inventory getInventory() { return null; }
+    }
+
+    public ChestMenuListener(RandomChest plugin, ChestManager chestManager) {
+        this.plugin = plugin;
+        this.chestManager = chestManager;
+        this.chanceKey = new NamespacedKey(plugin, "loot_chance");
+    }
+
+    public void openMainEditor(Player player, int chestId) {
+        EditSession session = sessions.get(player.getUniqueId());
+        if (session == null || session.chestId != chestId) {
+            session = new EditSession(chestId, chestManager.getLootEntries(chestId), chestManager.getInterval(chestId));
+            sessions.put(player.getUniqueId(), session);
+        }
+
+        Inventory inv = Bukkit.createInventory(new MainMenuHolder(chestId), 27,
+                Component.text("Редактор сундука #" + chestId, NamedTextColor.DARK_GRAY));
+
+        ItemStack chestBtn = createButton(Material.CHEST,
+                Component.text("Настроить вещи и шансы", NamedTextColor.GOLD).decoration(TextDecoration.ITALIC, false),
+                List.of(
+                        Component.text("ЛКМ по слоту — положить/взять вещь", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+                        Component.text("ПКМ по вещи — задать шанс (1-100%)", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false)
+                ));
+
+        ItemStack clockBtn = createButton(Material.CLOCK,
+                Component.text("Настроить время спавна", NamedTextColor.AQUA).decoration(TextDecoration.ITALIC, false),
+                List.of(
+                        Component.text("Текущее время: " + session.tempIntervalSeconds + " сек.", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false),
+                        Component.text("Нажмите, чтобы ввести время в чат", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)
+                ));
+
+        ItemStack saveBlockBtn = createButton(Material.EMERALD_BLOCK,
+                Component.text("СОХРАНИТЬ ВСЁ", NamedTextColor.GREEN, TextDecoration.BOLD).decoration(TextDecoration.ITALIC, false),
+                List.of(Component.text("Сохраняет вещи, шансы, время и обновляет сундук", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)));
+
+        inv.setItem(11, chestBtn);
+        inv.setItem(15, clockBtn);
+        inv.setItem(26, saveBlockBtn);
+
+        player.openInventory(inv);
+    }
+
+    private void openItemsEditor(Player player, int chestId) {
+        EditSession session = sessions.get(player.getUniqueId());
+        if (session == null) return;
+
+        Inventory inv = Bukkit.createInventory(new ItemsMenuHolder(chestId), 54,
+                Component.text("Вещи сундука #" + chestId + " (ПКМ - шанс)", NamedTextColor.DARK_GRAY));
+
+        for (int i = 0; i < 53; i++) {
+            LootEntry entry = session.tempEntries[i];
+            if (entry != null && entry.item != null) {
+                inv.setItem(i, attachChanceDisplay(entry.item, entry.chance));
+            }
+        }
+
+        ItemStack saveItemsBtn = createButton(Material.EMERALD,
+                Component.text("Сохранить вещи и вернуться", NamedTextColor.GREEN, TextDecoration.BOLD).decoration(TextDecoration.ITALIC, false),
+                List.of(Component.text("Запоминает вещи и шансы для сундука #" + chestId, NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)));
+
+        inv.setItem(53, saveItemsBtn);
+        player.openInventory(inv);
+    }
+
+    private ItemStack attachChanceDisplay(ItemStack original, int chance) {
+        ItemStack display = original.clone();
+        ItemMeta meta = display.getItemMeta();
+        if (meta != null) {
+            meta.getPersistentDataContainer().set(chanceKey, PersistentDataType.INTEGER, chance);
+            List<Component> lore = meta.hasLore() && meta.lore() != null ? new ArrayList<>(meta.lore()) : new ArrayList<>();
+            lore.add(Component.empty());
+            lore.add(Component.text("Шанс появления: " + chance + "%", NamedTextColor.GOLD).decoration(TextDecoration.ITALIC, false));
+            lore.add(Component.text("Нажмите ПКМ, чтобы изменить шанс", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+            meta.lore(lore);
+            display.setItemMeta(meta);
+        }
+        return display;
+    }
+
+    private LootEntry extractLootEntry(ItemStack menuStack) {
+        if (menuStack == null || menuStack.getType().isAir()) return null;
+        ItemStack clean = menuStack.clone();
+        ItemMeta meta = clean.getItemMeta();
+        int chance = 100;
+
+        if (meta != null) {
+            Integer storedChance = meta.getPersistentDataContainer().get(chanceKey, PersistentDataType.INTEGER);
+            if (storedChance != null) {
+                chance = storedChance;
+                meta.getPersistentDataContainer().remove(chanceKey);
+
+                if (meta.hasLore() && meta.lore() != null) {
+                    List<Component> lore = new ArrayList<>(meta.lore());
+                    if (lore.size() >= 3) {
+                        lore.subList(lore.size() - 3, lore.size()).clear();
+                    }
+                    meta.lore(lore.isEmpty() ? null : lore);
+                }
+                clean.setItemMeta(meta);
+            }
+        }
+        return new LootEntry(clean, chance);
+    }
+
+    private void syncEntriesFromInventory(Inventory inv, EditSession session) {
+        LootEntry[] updated = new LootEntry[53];
+        for (int i = 0; i < 53; i++) {
+            updated[i] = extractLootEntry(inv.getItem(i));
+        }
+        session.tempEntries = updated;
+    }
+
+    private ItemStack createButton(Material mat, Component name, List<Component> lore) {
+        ItemStack item = new ItemStack(mat);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.displayName(name);
+            meta.lore(lore);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    @EventHandler
+    public void onInventoryClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+        Inventory topInv = event.getView().getTopInventory();
+
+        if (topInv.getHolder() instanceof MainMenuHolder(int chestId)) {
+            event.setCancelled(true);
+            if (event.getClickedInventory() != topInv) return;
+
+            int slot = event.getSlot();
+            if (slot == 11) {
+                openItemsEditor(player, chestId);
+            } else if (slot == 15) {
+                player.closeInventory();
+                waitingChatTime.put(player.getUniqueId(), chestId);
+                player.sendMessage(Component.text("Напишите в чат время (секунды, например 60, или минуты, например 2m):", NamedTextColor.YELLOW));
+            } else if (slot == 26) {
+                EditSession session = sessions.remove(player.getUniqueId());
+                if (session != null) {
+                    chestManager.saveAllData(chestId, session.tempEntries, session.tempIntervalSeconds);
+                    player.closeInventory();
+                    player.sendMessage(Component.text(
+                            "Сундук #" + chestId + " сохранён и обновлён в мире! Интервал: " + session.tempIntervalSeconds + " сек.",
+                            NamedTextColor.GREEN
+                    ));
+                }
+            }
+            return;
+        }
+
+        if (topInv.getHolder() instanceof ItemsMenuHolder(int chestId)) {
+            if (event.getClickedInventory() == topInv) {
+                int slot = event.getSlot();
+
+                if (slot == 53) {
+                    event.setCancelled(true);
+                    EditSession session = sessions.get(player.getUniqueId());
+                    if (session != null) {
+                        syncEntriesFromInventory(topInv, session);
+                    }
+                    player.sendMessage(Component.text("Вещи запомнены! Нажмите на изумрудный блок для окончательного сохранения.", NamedTextColor.AQUA));
+                    openMainEditor(player, chestId);
+                    return;
+                }
+
+                if (event.getClick() == ClickType.RIGHT) {
+                    ItemStack clicked = topInv.getItem(slot);
+                    if (clicked != null && !clicked.getType().isAir()) {
+                        event.setCancelled(true);
+                        EditSession session = sessions.get(player.getUniqueId());
+                        if (session != null) {
+                            syncEntriesFromInventory(topInv, session);
+                            waitingChatChance.put(player.getUniqueId(), new ChanceInputState(chestId, slot));
+                            player.closeInventory();
+                            player.sendMessage(Component.text("Напишите в чат шанс выпадения этого предмета от 1 до 100 (например: 20):", NamedTextColor.YELLOW));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @EventHandler
+    public void onPlayerChat(AsyncChatEvent event) {
+        Player player = event.getPlayer();
+        UUID uuid = player.getUniqueId();
+        String msg = PlainTextComponentSerializer.plainText().serialize(event.message()).trim().toLowerCase();
+
+        if (waitingChatTime.containsKey(uuid)) {
+            event.setCancelled(true);
+            int chestId = waitingChatTime.get(uuid);
+
+            try {
+                int seconds;
+                if (msg.endsWith("m") || msg.endsWith("м")) {
+                    seconds = Integer.parseInt(msg.substring(0, msg.length() - 1).trim()) * 60;
+                } else if (msg.endsWith("s") || msg.endsWith("с")) {
+                    seconds = Integer.parseInt(msg.substring(0, msg.length() - 1).trim());
+                } else {
+                    seconds = Integer.parseInt(msg);
+                }
+
+                if (seconds < 1) throw new NumberFormatException();
+                waitingChatTime.remove(uuid);
+
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    EditSession session = sessions.get(uuid);
+                    if (session != null) session.tempIntervalSeconds = seconds;
+                    player.sendMessage(Component.text("Установлено время: " + seconds + " сек. Нажмите на изумрудный блок для сохранения!", NamedTextColor.GREEN));
+                    openMainEditor(player, chestId);
+                });
+            } catch (NumberFormatException e) {
+                player.sendMessage(Component.text("Ошибка! Введите целое число секунд (например: 60):", NamedTextColor.RED));
+            }
+            return;
+        }
+
+        if (waitingChatChance.containsKey(uuid)) {
+            event.setCancelled(true);
+            ChanceInputState state = waitingChatChance.get(uuid);
+
+            try {
+                String cleanNum = msg.replace("%", "").trim();
+                int chance = Integer.parseInt(cleanNum);
+                if (chance < 1 || chance > 100) throw new NumberFormatException();
+
+                waitingChatChance.remove(uuid);
+
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    EditSession session = sessions.get(uuid);
+                    if (session != null && session.tempEntries[state.slot()] != null) {
+                        session.tempEntries[state.slot()].chance = chance;
+                    }
+                    player.sendMessage(Component.text("Шанс предмета установлен на " + chance + "%!", NamedTextColor.GREEN));
+                    openItemsEditor(player, state.chestId());
+                });
+            } catch (NumberFormatException e) {
+                player.sendMessage(Component.text("Ошибка! Введите число от 1 до 100 (например: 20):", NamedTextColor.RED));
+            }
+        }
+    }
+
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        UUID uuid = event.getPlayer().getUniqueId();
+        waitingChatTime.remove(uuid);
+        waitingChatChance.remove(uuid);
+        sessions.remove(uuid);
+    }
+}
