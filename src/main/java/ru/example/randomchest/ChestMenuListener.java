@@ -40,6 +40,8 @@ public class ChestMenuListener implements Listener {
         final int chestId;
         List<LootEntry> tempEntries;
         int tempIntervalSeconds;
+        int tempMinItems;
+        int tempMaxItems;
 
         EditSession(int chestId, LootEntry... initialArray) {
             this.chestId = chestId;
@@ -50,10 +52,15 @@ public class ChestMenuListener implements Listener {
         }
     }
 
+    private enum InputType {
+        TIME, MIN_ITEMS, MAX_ITEMS
+    }
+
+    private record NumberInputState(int chestId, InputType type) {}
     private record ChanceInputState(int chestId, int slot) {}
 
     private final Map<UUID, EditSession> sessions = new HashMap<>();
-    private final Map<UUID, Integer> waitingChatTime = new HashMap<>();
+    private final Map<UUID, NumberInputState> waitingChatNumber = new HashMap<>();
     private final Map<UUID, ChanceInputState> waitingChatChance = new HashMap<>();
 
     private record MainMenuHolder(int chestId) implements InventoryHolder {
@@ -72,7 +79,7 @@ public class ChestMenuListener implements Listener {
 
     public void clearSessionsForChest(int chestId) {
         sessions.entrySet().removeIf(e -> e.getValue().chestId == chestId);
-        waitingChatTime.entrySet().removeIf(e -> e.getValue() == chestId);
+        waitingChatNumber.entrySet().removeIf(e -> e.getValue().chestId() == chestId);
         waitingChatChance.entrySet().removeIf(e -> e.getValue().chestId() == chestId);
     }
 
@@ -81,6 +88,8 @@ public class ChestMenuListener implements Listener {
         if (session == null || session.chestId != chestId) {
             session = new EditSession(chestId, chestManager.getLootEntries(chestId));
             session.tempIntervalSeconds = chestManager.getInterval(chestId);
+            session.tempMinItems = chestManager.getMinItems(chestId);
+            session.tempMaxItems = chestManager.getMaxItems(chestId);
             sessions.put(player.getUniqueId(), session);
         }
 
@@ -101,12 +110,31 @@ public class ChestMenuListener implements Listener {
                         Component.text("Нажмите, чтобы ввести время в чат", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)
                 ));
 
+        ItemStack minBtn = createButton(Material.HOPPER,
+                Component.text("Мин. вещей в сундуке", NamedTextColor.RED).decoration(TextDecoration.ITALIC, false),
+                List.of(
+                        Component.text("Сейчас: " + session.tempMinItems + " шт.", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false),
+                        Component.text("Нажмите, чтобы ввести число в чат", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)
+                ));
+
+        ItemStack maxBtn = createButton(Material.COMPARATOR,
+                Component.text("Макс. вещей в сундуке", NamedTextColor.LIGHT_PURPLE).decoration(TextDecoration.ITALIC, false),
+                List.of(
+                        Component.text("Сейчас: " + session.tempMaxItems + " шт.", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false),
+                        Component.text("Нажмите, чтобы ввести число в чат", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)
+                ));
+
         ItemStack saveBlockBtn = createButton(Material.EMERALD_BLOCK,
                 Component.text("СОХРАНИТЬ ВСЁ", NamedTextColor.GREEN, TextDecoration.BOLD).decoration(TextDecoration.ITALIC, false),
-                List.of(Component.text("Сохраняет вещи, шансы, время и обновляет сундук", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false)));
+                List.of(
+                        Component.text("Сохраняет вещи, шансы, время и лимиты", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+                        Component.text("Лимит: от " + session.tempMinItems + " до " + session.tempMaxItems + " вещей", NamedTextColor.AQUA).decoration(TextDecoration.ITALIC, false)
+                ));
 
         inv.setItem(11, chestBtn);
         inv.setItem(15, clockBtn);
+        inv.setItem(20, minBtn);
+        inv.setItem(24, maxBtn);
         inv.setItem(26, saveBlockBtn);
 
         player.openInventory(inv);
@@ -226,16 +254,25 @@ public class ChestMenuListener implements Listener {
                 openItemsEditor(player, chestId);
             } else if (slot == 15) {
                 player.closeInventory();
-                waitingChatTime.put(player.getUniqueId(), chestId);
+                waitingChatNumber.put(player.getUniqueId(), new NumberInputState(chestId, InputType.TIME));
                 player.sendMessage(Component.text("Напишите в чат время (секунды, например 60, или минуты, например 2m):", NamedTextColor.YELLOW));
+            } else if (slot == 20) {
+                player.closeInventory();
+                waitingChatNumber.put(player.getUniqueId(), new NumberInputState(chestId, InputType.MIN_ITEMS));
+                player.sendMessage(Component.text("Напишите в чат МИНИМАЛЬНОЕ количество вещей (от 1 до 27):", NamedTextColor.YELLOW));
+            } else if (slot == 24) {
+                player.closeInventory();
+                waitingChatNumber.put(player.getUniqueId(), new NumberInputState(chestId, InputType.MAX_ITEMS));
+                player.sendMessage(Component.text("Напишите в чат МАКСИМАЛЬНОЕ количество вещей (от 1 до 27):", NamedTextColor.YELLOW));
             } else if (slot == 26) {
                 EditSession session = sessions.remove(player.getUniqueId());
                 if (session != null) {
-                    LootEntry[] arrayToSave = session.tempEntries.toArray(new LootEntry[0]);
-                    chestManager.saveAllData(chestId, arrayToSave, session.tempIntervalSeconds);
+                    LootEntry[] arrayToSave = session.tempEntries.toArray(LootEntry[]::new);
+                    chestManager.saveAllData(chestId, arrayToSave, session.tempIntervalSeconds, session.tempMinItems, session.tempMaxItems);
                     player.closeInventory();
                     player.sendMessage(Component.text(
-                            "Сундук #" + chestId + " сохранён и обновлён в мире! Интервал: " + session.tempIntervalSeconds + " сек.",
+                            String.format("Сундук #%d сохранён! Интервал: %d сек., вещей: от %d до %d.",
+                                    chestId, session.tempIntervalSeconds, session.tempMinItems, session.tempMaxItems),
                             NamedTextColor.GREEN
                     ));
                 }
@@ -285,31 +322,52 @@ public class ChestMenuListener implements Listener {
         UUID uuid = player.getUniqueId();
         String msg = PlainTextComponentSerializer.plainText().serialize(event.message()).trim().toLowerCase();
 
-        if (waitingChatTime.containsKey(uuid)) {
+        if (waitingChatNumber.containsKey(uuid)) {
             event.setCancelled(true);
-            int chestId = waitingChatTime.get(uuid);
+            NumberInputState state = waitingChatNumber.get(uuid);
 
             try {
-                int seconds;
-                if (msg.endsWith("m") || msg.endsWith("м")) {
-                    seconds = Integer.parseInt(msg.substring(0, msg.length() - 1).trim()) * 60;
-                } else if (msg.endsWith("s") || msg.endsWith("с")) {
-                    seconds = Integer.parseInt(msg.substring(0, msg.length() - 1).trim());
+                int value;
+                if (state.type() == InputType.TIME) {
+                    if (msg.endsWith("m") || msg.endsWith("м")) {
+                        value = Integer.parseInt(msg.substring(0, msg.length() - 1).trim()) * 60;
+                    } else if (msg.endsWith("s") || msg.endsWith("с")) {
+                        value = Integer.parseInt(msg.substring(0, msg.length() - 1).trim());
+                    } else {
+                        value = Integer.parseInt(msg);
+                    }
+                    if (value < 1) throw new NumberFormatException();
                 } else {
-                    seconds = Integer.parseInt(msg);
+                    value = Integer.parseInt(msg);
+                    if (value < 1 || value > 27) throw new NumberFormatException();
                 }
 
-                if (seconds < 1) throw new NumberFormatException();
-                waitingChatTime.remove(uuid);
+                waitingChatNumber.remove(uuid);
 
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     EditSession session = sessions.get(uuid);
-                    if (session != null) session.tempIntervalSeconds = seconds;
-                    player.sendMessage(Component.text("Установлено время: " + seconds + " сек. Нажмите на изумрудный блок для сохранения!", NamedTextColor.GREEN));
-                    openMainEditor(player, chestId);
+                    if (session != null) {
+                        if (state.type() == InputType.TIME) {
+                            session.tempIntervalSeconds = value;
+                            player.sendMessage(Component.text("Установлено время: " + value + " сек.", NamedTextColor.GREEN));
+                        } else if (state.type() == InputType.MIN_ITEMS) {
+                            session.tempMinItems = value;
+                            if (session.tempMaxItems < value) session.tempMaxItems = value;
+                            player.sendMessage(Component.text("Установлено мин. вещей: " + value + " шт.", NamedTextColor.GREEN));
+                        } else if (state.type() == InputType.MAX_ITEMS) {
+                            session.tempMaxItems = value;
+                            if (session.tempMinItems > value) session.tempMinItems = value;
+                            player.sendMessage(Component.text("Установлено макс. вещей: " + value + " шт.", NamedTextColor.GREEN));
+                        }
+                    }
+                    openMainEditor(player, state.chestId());
                 });
             } catch (NumberFormatException e) {
-                player.sendMessage(Component.text("Ошибка! Введите целое число секунд (например: 60):", NamedTextColor.RED));
+                if (state.type() == InputType.TIME) {
+                    player.sendMessage(Component.text("Ошибка! Введите целое число секунд (например: 60):", NamedTextColor.RED));
+                } else {
+                    player.sendMessage(Component.text("Ошибка! Введите число от 1 до 27:", NamedTextColor.RED));
+                }
             }
             return;
         }
@@ -342,7 +400,7 @@ public class ChestMenuListener implements Listener {
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
-        waitingChatTime.remove(uuid);
+        waitingChatNumber.remove(uuid);
         waitingChatChance.remove(uuid);
         sessions.remove(uuid);
     }

@@ -162,6 +162,14 @@ public class ChestManager {
         return plugin.getConfig().getInt("chests." + id + ".interval", 60);
     }
 
+    public int getMinItems(int id) {
+        return plugin.getConfig().getInt("chests." + id + ".minItems", 1);
+    }
+
+    public int getMaxItems(int id) {
+        return plugin.getConfig().getInt("chests." + id + ".maxItems", 27);
+    }
+
     public Location getLocation(int id) {
         String path = "chests." + id;
         String worldName = plugin.getConfig().getString(path + ".world");
@@ -195,10 +203,12 @@ public class ChestManager {
         return entries.toArray(new LootEntry[0]);
     }
 
-    public void saveAllData(int id, LootEntry[] rawEntries, int intervalSeconds) {
+    public void saveAllData(int id, LootEntry[] rawEntries, int intervalSeconds, int minItems, int maxItems) {
         List<LootEntry> entries = rawEntries != null ? Arrays.asList(rawEntries) : List.of();
         String path = "chests." + id;
         plugin.getConfig().set(path + ".interval", intervalSeconds);
+        plugin.getConfig().set(path + ".minItems", minItems);
+        plugin.getConfig().set(path + ".maxItems", maxItems);
         plugin.getConfig().set(path + ".items", null);
 
         for (int i = 0; i < Math.min(entries.size(), 53); i++) {
@@ -293,6 +303,8 @@ public class ChestManager {
         plugin.getConfig().set(newPath + ".z", targetLoc.getBlockZ());
         plugin.getConfig().set(newPath + ".facing", facing.name());
         plugin.getConfig().set(newPath + ".interval", interval);
+        plugin.getConfig().set(newPath + ".minItems", getMinItems(sourceId));
+        plugin.getConfig().set(newPath + ".maxItems", getMaxItems(sourceId));
 
         LootEntry[] entries = getLootEntries(sourceId);
         for (int i = 0; i < entries.length; i++) {
@@ -322,14 +334,41 @@ public class ChestManager {
             inv.clear();
 
             LootEntry[] entries = getLootEntries(id);
+            List<LootEntry> validEntries = new ArrayList<>();
             List<ItemStack> rolledItems = new ArrayList<>();
 
             for (LootEntry entry : entries) {
                 if (entry != null && entry.item != null) {
+                    validEntries.add(entry);
                     int roll = ThreadLocalRandom.current().nextInt(1, 101);
                     if (roll <= entry.chance) {
                         rolledItems.add(entry.item.clone());
                     }
+                }
+            }
+
+            if (validEntries.isEmpty()) return;
+
+            int minItems = Math.max(0, getMinItems(id));
+            int maxItems = Math.max(minItems, getMaxItems(id));
+            int targetCount = (minItems == maxItems)
+                    ? minItems
+                    : ThreadLocalRandom.current().nextInt(minItems, maxItems + 1);
+            targetCount = Math.min(targetCount, inv.getSize());
+
+            // Если выпало больше максимума — перемешиваем и обрезаем до targetCount
+            if (rolledItems.size() > targetCount) {
+                Collections.shuffle(rolledItems);
+                rolledItems = new ArrayList<>(rolledItems.subList(0, targetCount));
+            }
+
+            // Если по шансам выпало меньше минимума — добираем случайными вещами из списка с учетом их весов (шансов)
+            int safetyCounter = 0;
+            while (rolledItems.size() < targetCount && safetyCounter < 500) {
+                safetyCounter++;
+                LootEntry candidate = validEntries.get(ThreadLocalRandom.current().nextInt(validEntries.size()));
+                if (ThreadLocalRandom.current().nextInt(1, 101) <= candidate.chance) {
+                    rolledItems.add(candidate.item.clone());
                 }
             }
 
