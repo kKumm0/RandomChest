@@ -9,7 +9,9 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.Chest;
+import org.bukkit.block.data.Directional;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
@@ -21,6 +23,7 @@ import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -43,6 +46,7 @@ public class ChestManager {
     private final RandomChest plugin;
     private final Map<Integer, BukkitTask> activeTasks = new HashMap<>();
     private final Map<Integer, UUID> hologramIds = new HashMap<>();
+    private final Map<Integer, Integer> remainingTimes = new HashMap<>();
 
     public ChestManager(RandomChest plugin) {
         this.plugin = plugin;
@@ -65,17 +69,29 @@ public class ChestManager {
         }
     }
 
-    public void createChestSpawn(int id, Location loc) {
+    public void createChestSpawn(int id, Location loc, BlockFace facing) {
         String path = "chests." + id;
         plugin.getConfig().set(path + ".world", loc.getWorld().getName());
         plugin.getConfig().set(path + ".x", loc.getBlockX());
         plugin.getConfig().set(path + ".y", loc.getBlockY());
         plugin.getConfig().set(path + ".z", loc.getBlockZ());
+        plugin.getConfig().set(path + ".facing", facing.name());
         if (!plugin.getConfig().contains(path + ".interval")) {
             plugin.getConfig().set(path + ".interval", 60);
         }
         plugin.saveConfig();
         startChestCycle(id);
+    }
+
+    public BlockFace getFacing(int id) {
+        String faceStr = plugin.getConfig().getString("chests." + id + ".facing", "NORTH");
+        try {
+            BlockFace face = BlockFace.valueOf(faceStr);
+            if (face == BlockFace.NORTH || face == BlockFace.SOUTH || face == BlockFace.EAST || face == BlockFace.WEST) {
+                return face;
+            }
+        } catch (IllegalArgumentException ignored) {}
+        return BlockFace.NORTH;
     }
 
     public boolean deleteChest(int id) {
@@ -180,7 +196,7 @@ public class ChestManager {
     }
 
     public void saveAllData(int id, LootEntry[] rawEntries, int intervalSeconds) {
-        List<LootEntry> entries = rawEntries != null ? java.util.Arrays.asList(rawEntries) : List.of();
+        List<LootEntry> entries = rawEntries != null ? Arrays.asList(rawEntries) : List.of();
         String path = "chests." + id;
         plugin.getConfig().set(path + ".interval", intervalSeconds);
         plugin.getConfig().set(path + ".items", null);
@@ -197,21 +213,27 @@ public class ChestManager {
     }
 
     public void startChestCycle(int id) {
+        startChestCycleWithTime(id, getInterval(id), true);
+    }
+
+    public void startChestCycleWithTime(int id, int initialSeconds, boolean refillNow) {
         BukkitTask oldTask = activeTasks.remove(id);
         if (oldTask != null) oldTask.cancel();
 
         Location loc = getLocation(id);
         if (loc == null) return;
 
-        refillWorldChest(id, loc);
-        int interval = getInterval(id);
+        if (refillNow) {
+            refillWorldChest(id, loc);
+        }
 
         BukkitTask task = new BukkitRunnable() {
-            int timeLeft = interval;
+            int timeLeft = initialSeconds;
 
             @Override
             public void run() {
                 if (!exists(id)) {
+                    remainingTimes.remove(id);
                     removeHologram(id);
                     this.cancel();
                     return;
@@ -222,6 +244,7 @@ public class ChestManager {
                     timeLeft = getInterval(id);
                 }
 
+                remainingTimes.put(id, timeLeft);
                 updateHologram(id, loc, timeLeft);
                 timeLeft--;
             }
@@ -230,10 +253,68 @@ public class ChestManager {
         activeTasks.put(id, task);
     }
 
+    public int getRemainingTime(int id) {
+        return remainingTimes.getOrDefault(id, getInterval(id));
+    }
+
+    public Integer getChestIdAt(Location blockLoc) {
+        for (String idStr : getAllChestIds()) {
+            try {
+                int id = Integer.parseInt(idStr);
+                Location chestLoc = getLocation(id);
+                if (chestLoc != null && chestLoc.getWorld().equals(blockLoc.getWorld())
+                        && chestLoc.getBlockX() == blockLoc.getBlockX()
+                        && chestLoc.getBlockY() == blockLoc.getBlockY()
+                        && chestLoc.getBlockZ() == blockLoc.getBlockZ()) {
+                    return id;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
+
+    public void syncChestTime(int targetId, int sourceId) {
+        int sourceInterval = getInterval(sourceId);
+        int sourceRemaining = getRemainingTime(sourceId);
+        plugin.getConfig().set("chests." + targetId + ".interval", sourceInterval);
+        plugin.saveConfig();
+        startChestCycleWithTime(targetId, sourceRemaining, false);
+    }
+
+    public int pasteChestFrom(int sourceId, Location targetLoc, BlockFace facing) {
+        int newId = Integer.parseInt(getNextFreeIds(1).get(0));
+        String newPath = "chests." + newId;
+        int interval = getInterval(sourceId);
+        int remaining = getRemainingTime(sourceId);
+
+        plugin.getConfig().set(newPath + ".world", targetLoc.getWorld().getName());
+        plugin.getConfig().set(newPath + ".x", targetLoc.getBlockX());
+        plugin.getConfig().set(newPath + ".y", targetLoc.getBlockY());
+        plugin.getConfig().set(newPath + ".z", targetLoc.getBlockZ());
+        plugin.getConfig().set(newPath + ".facing", facing.name());
+        plugin.getConfig().set(newPath + ".interval", interval);
+
+        LootEntry[] entries = getLootEntries(sourceId);
+        for (int i = 0; i < entries.length; i++) {
+            if (entries[i] != null && entries[i].item != null) {
+                plugin.getConfig().set(newPath + ".items." + i + ".item", entries[i].item.clone());
+                plugin.getConfig().set(newPath + ".items." + i + ".chance", entries[i].chance);
+            }
+        }
+        plugin.saveConfig();
+        startChestCycleWithTime(newId, remaining, true);
+        return newId;
+    }
+
     private void refillWorldChest(int id, Location loc) {
         Block block = loc.getBlock();
         if (block.getType() != Material.CHEST) {
             block.setType(Material.CHEST);
+        }
+
+        if (block.getBlockData() instanceof Directional directional) {
+            directional.setFacing(getFacing(id));
+            block.setBlockData(directional);
         }
 
         if (block.getState() instanceof Chest chest) {
@@ -268,6 +349,9 @@ public class ChestManager {
     }
 
     private void updateHologram(int id, Location blockLoc, int secondsLeft) {
+        if (!blockLoc.getWorld().isChunkLoaded(blockLoc.getBlockX() >> 4, blockLoc.getBlockZ() >> 4)) {
+            return;
+        }
         Location holoLoc = blockLoc.clone().add(0.5, 1.25, 0.5);
         TextDisplay display = getOrCreateHologram(id, holoLoc);
         if (display == null) return;
@@ -276,10 +360,7 @@ public class ChestManager {
         int secs = secondsLeft % 60;
         String formattedTime = String.format("%d:%02d", mins, secs);
 
-        Component text = Component.text()
-                .append(Component.text("Сундук #" + id + "\n", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(formattedTime, NamedTextColor.GREEN, TextDecoration.BOLD))
-                .build();
+        Component text = Component.text(formattedTime, NamedTextColor.GREEN, TextDecoration.BOLD);
 
         display.text(text);
     }
@@ -293,7 +374,7 @@ public class ChestManager {
             }
         }
 
-        for (Entity nearby : holoLoc.getWorld().getNearbyEntities(holoLoc, 1.5, 2.0, 1.5)) {
+        for (Entity nearby : holoLoc.getWorld().getNearbyEntities(holoLoc, 3.0, 3.0, 3.0)) {
             if (nearby instanceof TextDisplay && nearby.getScoreboardTags().contains("randomchest_holo_" + id)) {
                 nearby.remove();
             }
@@ -303,6 +384,7 @@ public class ChestManager {
         display.setBillboard(Display.Billboard.CENTER);
         display.setBackgroundColor(Color.fromARGB(140, 0, 0, 0));
         display.setShadowed(true);
+        display.setPersistent(false);
         display.addScoreboardTag("randomchest_holo_" + id);
         hologramIds.put(id, display.getUniqueId());
         return display;

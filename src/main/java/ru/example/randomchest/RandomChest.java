@@ -3,12 +3,12 @@ package ru.example.randomchest;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -55,12 +55,9 @@ public class RandomChest extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onBlockBreak(BlockBreakEvent event) {
-        Location blockLoc = event.getBlock().getLocation();
-        Integer chestId = getChestIdAt(blockLoc);
-        if (chestId != null) {
+        if (chestManager.isProtectedChest(event.getBlock().getLocation())) {
             event.setCancelled(true);
-            chestManager.startChestCycle(chestId);
-            event.getPlayer().sendMessage(Component.text("Сундук #" + chestId + " был сломан и сразу появился заново с новым лутом!", NamedTextColor.YELLOW));
+            event.getPlayer().sendMessage(Component.text("Этот сундук нельзя сломать! Удалить его можно только через /chest delete ID", NamedTextColor.RED));
         }
     }
 
@@ -69,19 +66,8 @@ public class RandomChest extends JavaPlugin implements Listener {
         event.blockList().removeIf((Block block) -> chestManager.isProtectedChest(block.getLocation()));
     }
 
-    private Integer getChestIdAt(Location blockLoc) {
-        for (String idStr : chestManager.getAllChestIds()) {
-            try {
-                int id = Integer.parseInt(idStr);
-                Location chestLoc = chestManager.getLocation(id);
-                if (chestLoc != null && chestLoc.getWorld().equals(blockLoc.getWorld())
-                        && chestLoc.getBlockX() == blockLoc.getBlockX()
-                        && chestLoc.getBlockY() == blockLoc.getBlockY()
-                        && chestLoc.getBlockZ() == blockLoc.getBlockZ()) {
-                    return id;
-                }
-            } catch (NumberFormatException ignored) {}
-        }
-        return null;
+    @EventHandler
+    public void onBlockExplode(BlockExplodeEvent event) {
+        event.blockList().removeIf((Block block) -> chestManager.isProtectedChest(block.getLocation()));
     }
 }

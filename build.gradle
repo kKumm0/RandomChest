@@ -41,3 +41,9 @@ processResources {
         expand(version: project.version)
     }
 }
+
+tasks.named('jar') {
+    doFirst {
+        delete fileTree(dir: "${buildDir}/libs", include: '*.jar')
+    }
+}

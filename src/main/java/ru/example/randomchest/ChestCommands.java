@@ -3,6 +3,8 @@ package ru.example.randomchest;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Location;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -11,12 +13,16 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public class ChestCommands implements CommandExecutor, TabCompleter {
 
     private final ChestManager chestManager;
     private final ChestMenuListener menuListener;
+    private final Map<UUID, Integer> copiedChests = new HashMap<>();
 
     public ChestCommands(ChestManager chestManager, ChestMenuListener menuListener) {
         this.chestManager = chestManager;
@@ -55,7 +61,8 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
                 }
 
                 Location chestLoc = new Location(player.getWorld(), x, y, z);
-                chestManager.createChestSpawn(id, chestLoc);
+                BlockFace chestFacing = player.getFacing().getOppositeFace();
+                chestManager.createChestSpawn(id, chestLoc, chestFacing);
 
                 player.sendMessage(Component.text(
                         String.format("Сундук ID #%d создан на X=%d, Y=%d, Z=%d! Настройте его: /chest edit %d",
@@ -69,20 +76,16 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
         }
 
         if (command.getName().equalsIgnoreCase("chest")) {
-            if (args.size() != 2) {
-                player.sendMessage(Component.text("Использование: /chest edit ID или /chest delete ID", NamedTextColor.RED));
+            if (args.isEmpty()) {
+                sendChestHelp(player);
                 return true;
             }
 
-            int id;
-            try {
-                id = Integer.parseInt(args.get(1));
-            } catch (NumberFormatException e) {
-                player.sendMessage(Component.text("ID сундука должен быть числом!", NamedTextColor.RED));
-                return true;
-            }
+            String sub = args.get(0).toLowerCase();
 
-            if (args.get(0).equalsIgnoreCase("edit")) {
+            if (sub.equals("edit") && args.size() == 2) {
+                Integer id = parseId(player, args.get(1));
+                if (id == null) return true;
                 if (!chestManager.exists(id)) {
                     player.sendMessage(Component.text("Сундук с ID #" + id + " не найден!", NamedTextColor.RED));
                     return true;
@@ -91,7 +94,9 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
                 return true;
             }
 
-            if (args.get(0).equalsIgnoreCase("delete")) {
+            if (sub.equals("delete") && args.size() == 2) {
+                Integer id = parseId(player, args.get(1));
+                if (id == null) return true;
                 if (chestManager.deleteChest(id)) {
                     menuListener.clearSessionsForChest(id);
                     player.sendMessage(Component.text("Сундук #" + id + " и его голограмма успешно удалены!", NamedTextColor.GREEN));
@@ -101,11 +106,117 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
                 return true;
             }
 
-            player.sendMessage(Component.text("Использование: /chest edit ID или /chest delete ID", NamedTextColor.RED));
+            if (sub.equals("onetime") && args.size() == 2) {
+                Integer sourceId = parseId(player, args.get(1));
+                if (sourceId == null) return true;
+                if (!chestManager.exists(sourceId)) {
+                    player.sendMessage(Component.text("Сундук-образец с ID #" + sourceId + " не найден!", NamedTextColor.RED));
+                    return true;
+                }
+
+                Block targetBlock = player.getTargetBlockExact(6);
+                if (targetBlock == null) {
+                    player.sendMessage(Component.text("Посмотрите на сундук в радиусе 6 блоков!", NamedTextColor.RED));
+                    return true;
+                }
+
+                Integer targetId = chestManager.getChestIdAt(targetBlock.getLocation());
+                if (targetId == null) {
+                    player.sendMessage(Component.text("Блок, на который вы смотрите, не является спавн-сундуком!", NamedTextColor.RED));
+                    return true;
+                }
+
+                chestManager.syncChestTime(targetId, sourceId);
+                player.sendMessage(Component.text(
+                        "Время сундука #" + targetId + " синхронизировано с сундуком #" + sourceId + "!",
+                        NamedTextColor.GREEN
+                ));
+                return true;
+            }
+
+            if (sub.equals("copy")) {
+                Integer sourceId = null;
+
+                if (args.size() == 2) {
+                    sourceId = parseId(player, args.get(1));
+                    if (sourceId == null) return true;
+                    if (!chestManager.exists(sourceId)) {
+                        player.sendMessage(Component.text("Сундук с ID #" + sourceId + " не найден!", NamedTextColor.RED));
+                        return true;
+                    }
+                } else if (args.size() == 1) {
+                    Block targetBlock = player.getTargetBlockExact(6);
+                    if (targetBlock != null) {
+                        sourceId = chestManager.getChestIdAt(targetBlock.getLocation());
+                    }
+                    if (sourceId == null) {
+                        player.sendMessage(Component.text("Посмотрите на сундук или укажите его ID: /chest copy ID", NamedTextColor.RED));
+                        return true;
+                    }
+                } else {
+                    player.sendMessage(Component.text("Использование: /chest copy ID", NamedTextColor.RED));
+                    return true;
+                }
+
+                copiedChests.put(player.getUniqueId(), sourceId);
+                player.sendMessage(Component.text(
+                        "Настройки сундука #" + sourceId + " скопированы! Введите /chest paste в нужном месте.",
+                        NamedTextColor.GREEN
+                ));
+                return true;
+            }
+
+            if (sub.equals("paste") && args.size() == 1) {
+                Integer sourceId = copiedChests.get(player.getUniqueId());
+                if (sourceId == null || !chestManager.exists(sourceId)) {
+                    player.sendMessage(Component.text("У вас нет скопированного сундука. Используйте /chest copy", NamedTextColor.RED));
+                    return true;
+                }
+
+                Block targetBlock = player.getTargetBlockExact(6);
+                Location pasteLoc = (targetBlock != null)
+                        ? targetBlock.getLocation().add(0, 1, 0)
+                        : player.getLocation();
+
+                if (chestManager.isProtectedChest(pasteLoc)) {
+                    player.sendMessage(Component.text("На этом месте уже стоит спавн-сундук!", NamedTextColor.RED));
+                    return true;
+                }
+
+                BlockFace facing = player.getFacing().getOppositeFace();
+                int newId = chestManager.pasteChestFrom(sourceId, pasteLoc, facing);
+
+                player.sendMessage(Component.text(
+                        String.format("Скопированный сундук вставлен как #%d на X=%d, Y=%d, Z=%d!",
+                                newId, pasteLoc.getBlockX(), pasteLoc.getBlockY(), pasteLoc.getBlockZ()),
+                        NamedTextColor.GREEN
+                ));
+                return true;
+            }
+
+            sendChestHelp(player);
             return true;
         }
 
         return false;
+    }
+
+    private Integer parseId(Player player, String raw) {
+        try {
+            return Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            player.sendMessage(Component.text("ID сундука должен быть числом!", NamedTextColor.RED));
+            return null;
+        }
+    }
+
+    private void sendChestHelp(Player player) {
+        player.sendMessage(Component.text("Команды сундуков:", NamedTextColor.YELLOW));
+        player.sendMessage(Component.text("• /chest edit ID — настроить лут и время", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("• /chest delete ID — удалить сундук", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("• /chest onetime ID — синхронизировать время сундука под прицелом", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("• /chest copy ID — скопировать сундук (по ID или взгляду)", NamedTextColor.GRAY));
+        player.sendMessage(Component.text("• /chest paste — вставить скопированный сундук", NamedTextColor.GRAY));
     }
 
     private double parseCoord(String input, double current) {
@@ -120,17 +231,22 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
 
         if (command.getName().equalsIgnoreCase("chestspawn")) {
             if (args.size() >= 1 && args.size() <= 3) return List.of("~");
-            if (args.size() == 4) {
-                return chestManager.getNextFreeIds(2);
-            }
+            if (args.size() == 4) return chestManager.getNextFreeIds(2);
         }
 
         if (command.getName().equalsIgnoreCase("chest")) {
-            if (args.size() == 1) return List.of("edit", "delete");
-            if (args.size() == 2 && (args.get(0).equalsIgnoreCase("edit") || args.get(0).equalsIgnoreCase("delete"))) {
-                return chestManager.getAllChestIds().stream()
-                        .filter(id -> id.startsWith(args.get(1)))
+            if (args.size() == 1) {
+                return List.of("edit", "delete", "onetime", "copy", "paste").stream()
+                        .filter(s -> s.startsWith(args.get(0).toLowerCase()))
                         .toList();
+            }
+            if (args.size() == 2) {
+                String sub = args.get(0).toLowerCase();
+                if (sub.equals("edit") || sub.equals("delete") || sub.equals("onetime") || sub.equals("copy")) {
+                    return chestManager.getAllChestIds().stream()
+                            .filter(id -> id.startsWith(args.get(1)))
+                            .toList();
+                }
             }
         }
         return List.of();
