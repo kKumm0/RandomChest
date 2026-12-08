@@ -173,10 +173,7 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
                     return true;
                 }
 
-                Block targetBlock = player.getTargetBlockExact(6);
-                Location pasteLoc = (targetBlock != null)
-                        ? targetBlock.getLocation().add(0, 1, 0)
-                        : player.getLocation();
+                Location pasteLoc = player.getLocation();
 
                 if (chestManager.isProtectedChest(pasteLoc)) {
                     player.sendMessage(Component.text("На этом месте уже стоит спавн-сундук!", NamedTextColor.RED));
