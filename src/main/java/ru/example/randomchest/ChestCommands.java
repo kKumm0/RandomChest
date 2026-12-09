@@ -134,6 +134,24 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
                 return true;
             }
 
+            if (sub.equals("onetime") && args.size() == 3 && args.get(1).equalsIgnoreCase("all")) {
+                Integer sourceId = parseId(player, args.get(2));
+                if (sourceId == null) return true;
+                if (!chestManager.exists(sourceId)) {
+                    player.sendMessage(Component.text("Сундук-образец с ID #" + sourceId + " не найден!", NamedTextColor.RED));
+                    return true;
+                }
+
+                int syncedCount = chestManager.syncAllChestsTime(sourceId);
+                int rem = chestManager.getRemainingTime(sourceId);
+                player.sendMessage(Component.text(
+                        String.format("Все сундуки (%d шт.) синхронизированы с сундуком #%d (%d:%02d)!",
+                                syncedCount, sourceId, rem / 60, rem % 60),
+                        NamedTextColor.GREEN
+                ));
+                return true;
+            }
+
             if (sub.equals("onetime") && args.size() == 2) {
                 Integer sourceId = parseId(player, args.get(1));
                 if (sourceId == null) return true;
@@ -298,11 +316,24 @@ public class ChestCommands implements CommandExecutor, TabCompleter {
             }
             if (args.size() == 2) {
                 String sub = args.get(0).toLowerCase();
-                if (sub.equals("info") || sub.equals("edit") || sub.equals("delete") || sub.equals("onetime") || sub.equals("copy")) {
+                if (sub.equals("onetime")) {
+                    java.util.List<String> list = new java.util.ArrayList<>();
+                    if ("all".startsWith(args.get(1).toLowerCase())) list.add("all");
+                    chestManager.getAllChestIds().stream()
+                            .filter(id -> id.startsWith(args.get(1)))
+                            .forEach(list::add);
+                    return list;
+                }
+                if (sub.equals("info") || sub.equals("edit") || sub.equals("delete") || sub.equals("copy")) {
                     return chestManager.getAllChestIds().stream()
                             .filter(id -> id.startsWith(args.get(1)))
                             .toList();
                 }
+            }
+            if (args.size() == 3 && args.get(0).equalsIgnoreCase("onetime") && args.get(1).equalsIgnoreCase("all")) {
+                return chestManager.getAllChestIds().stream()
+                        .filter(id -> id.startsWith(args.get(2)))
+                        .toList();
             }
         }
         return List.of();

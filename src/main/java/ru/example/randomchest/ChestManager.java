@@ -296,6 +296,24 @@ public class ChestManager {
         startChestCycleWithTime(targetId, sourceRemaining, false);
     }
 
+    public int syncAllChestsTime(int sourceId) {
+        int sourceInterval = getInterval(sourceId);
+        int sourceRemaining = getRemainingTime(sourceId);
+        int count = 0;
+
+        for (String idStr : getAllChestIds()) {
+            try {
+                int targetId = Integer.parseInt(idStr);
+                if (targetId == sourceId) continue;
+                plugin.getConfig().set("chests." + targetId + ".interval", sourceInterval);
+                startChestCycleWithTime(targetId, sourceRemaining, false);
+                count++;
+            } catch (NumberFormatException ignored) {}
+        }
+        plugin.saveConfig();
+        return count;
+    }
+
     public int pasteChestFrom(int sourceId, Location targetLoc, BlockFace facing) {
         int newId = Integer.parseInt(getNextFreeIds(1).get(0));
         String newPath = "chests." + newId;
