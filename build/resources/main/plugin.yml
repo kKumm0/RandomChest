@@ -1,5 +1,5 @@
 name: RandomChest
-version: '1.0.1'
+version: '1.0.17'
 main: ru.example.randomchest.RandomChest
 api-version: '1.21'
 commands:
@@ -11,3 +11,5 @@ commands:
     description: Редактировать настройки сундука по ID
     usage: /chest edit <ID>
     permission: randomchest.admin
+
+softdepend: [WorldGuard, WorldEdit]

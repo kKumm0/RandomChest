@@ -44,6 +44,7 @@ public class ChestManager {
     }
 
     private final RandomChest plugin;
+    private final WorldGuardHook wgHook = new WorldGuardHook();
     private final Map<Integer, BukkitTask> activeTasks = new HashMap<>();
     private final Map<Integer, UUID> hologramIds = new HashMap<>();
     private final Map<Integer, Integer> remainingTimes = new HashMap<>();
@@ -56,6 +57,8 @@ public class ChestManager {
         for (String idStr : getAllChestIds()) {
             try {
                 int id = Integer.parseInt(idStr);
+                Location existingLoc = getLocation(id);
+                if (existingLoc != null) wgHook.createChestRegion(id, existingLoc);
                 startChestCycle(id);
             } catch (NumberFormatException ignored) {}
         }
@@ -80,6 +83,7 @@ public class ChestManager {
             plugin.getConfig().set(path + ".interval", 60);
         }
         plugin.saveConfig();
+        wgHook.createChestRegion(id, loc);
         startChestCycle(id);
     }
 
@@ -104,6 +108,7 @@ public class ChestManager {
         removeHologram(id);
 
         if (loc != null) {
+            wgHook.removeChestRegion(id, loc.getWorld());
             Location holoCenter = loc.clone().add(0.5, 1.25, 0.5);
             for (Entity nearby : holoCenter.getWorld().getNearbyEntities(holoCenter, 1.5, 2.0, 1.5)) {
                 if (nearby instanceof TextDisplay && nearby.getScoreboardTags().contains("randomchest_holo_" + id)) {
@@ -314,6 +319,7 @@ public class ChestManager {
             }
         }
         plugin.saveConfig();
+        wgHook.createChestRegion(newId, targetLoc);
         startChestCycleWithTime(newId, remaining, true);
         return newId;
     }

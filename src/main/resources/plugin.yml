@@ -11,3 +11,5 @@ commands:
     description: Редактировать настройки сундука по ID
     usage: /chest edit <ID>
     permission: randomchest.admin
+
+softdepend: [WorldGuard, WorldEdit]
