@@ -5,11 +5,15 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public class RandomChest extends JavaPlugin implements Listener {
@@ -50,6 +54,18 @@ public class RandomChest extends JavaPlugin implements Listener {
     public void onDisable() {
         if (chestManager != null) {
             chestManager.shutdownAll();
+        }
+    }
+
+    // Разрешаем открывать наши сундуки в любом регионе (даже если WorldGuard запретил)
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onChestInteract(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        Block block = event.getClickedBlock();
+        if (block == null) return;
+
+        if (chestManager.isProtectedChest(block.getLocation())) {
+            event.setUseInteractedBlock(Event.Result.ALLOW);
         }
     }
 
